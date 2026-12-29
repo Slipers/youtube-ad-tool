@@ -199,13 +199,17 @@ function insertAdBreaks(mode, params) {
         .filter((s) => s !== null);
     }
 
-    function formatTimestamp(seconds, useHours) {
-      const total = Math.max(0, Math.round(seconds));
+    // Le dernier champ de l'éditeur compte des images, pas des centièmes : il
+    // reste à 00 sauf pour le placement localisé, qui descend sous la seconde.
+    function formatTimestamp(seconds, useHours, fps = 1) {
+      const frames = Math.max(0, Math.round(seconds * fps));
+      const total = Math.floor(frames / fps);
+      const ff = frames - total * fps;
       const pad = (n) => String(n).padStart(2, '0');
       const h = Math.floor(total / 3600);
       const m = Math.floor((total % 3600) / 60);
       const s = total % 60;
-      return useHours ? `${h}:${pad(m)}:${pad(s)}:00` : `${pad(m)}:${pad(s)}:00`;
+      return useHours ? `${h}:${pad(m)}:${pad(s)}:${pad(ff)}` : `${pad(m)}:${pad(s)}:${pad(ff)}`;
     }
 
     function getDurationSeconds() {
@@ -280,7 +284,7 @@ function insertAdBreaks(mode, params) {
         if (window.__ytAdToolStop) return { inserted, skipped, stopped: true };
 
         const before = adRows().length;
-        setNativeValue(input, formatTimestamp(t, useHours));
+        setNativeValue(input, formatTimestamp(t, useHours, params.fps));
         await delay(20);
         button.click();
 
@@ -342,7 +346,66 @@ function insertAdBreaks(mode, params) {
     let targets = [];
     let extra = {};
 
-    if (mode === 'silence') {
+    // Emplacements déjà posés, à l'image près.
+    function existingFrames(fps) {
+      return adRows()
+        .map((row) => {
+          const input = rowInput(row);
+          const p = input && input.value ? input.value.split(':').map(Number) : [];
+          if (p.some(Number.isNaN)) return null;
+          if (p.length === 4) return (p[0] * 3600 + p[1] * 60 + p[2]) * fps + p[3];
+          if (p.length === 3) return (p[0] * 60 + p[1]) * fps + p[2];
+          return null;
+        })
+        .filter((f) => f !== null);
+    }
+
+    if (mode === 'local') {
+      // Placement localisé : seulement entre start et end, sans les marges de
+      // sécurité puisque la plage est choisie à la main.
+      if (!duration) {
+        resolve({ error: 'no-duration' });
+        return;
+      }
+      const fps = params.fps;
+      const from = Math.max(0, params.start);
+      const to = Math.min(duration, params.end);
+      const step = params.stepSeconds;
+      let candidates = [];
+
+      if (params.bySilence) {
+        const waveform = getWaveform();
+        if (!waveform) {
+          resolve({ error: 'no-waveform' });
+          return;
+        }
+        candidates = findSilences(
+          waveform.data,
+          waveform.durationMs || duration * 1000,
+          params.levelPercent,
+          params.minSilenceSeconds
+        ).filter((t) => t >= from && t <= to);
+        extra = { silences: candidates.length };
+      } else {
+        for (let i = 0; i <= MAX_INSERTS * 4; i++) {
+          const t = from + i * step;
+          if (t > to + 1e-6) break;
+          candidates.push(t);
+        }
+      }
+
+      const taken = existingFrames(fps);
+      const used = new Set(taken);
+      const lastFrame = Math.round(duration * fps) - 1;
+      const minGap = params.bySilence ? Math.round(step * fps) : 1;
+      candidates.forEach((t) => {
+        const frame = Math.min(lastFrame, Math.round(t * fps));
+        if (used.has(frame)) return;
+        if (params.bySilence && [...used].some((f) => Math.abs(f - frame) < minGap)) return;
+        used.add(frame);
+        targets.push(frame / fps);
+      });
+    } else if (mode === 'silence') {
       const waveform = getWaveform();
       if (!waveform) {
         resolve({ error: 'no-waveform' });
@@ -720,7 +783,7 @@ function formatInterval(totalSeconds) {
   return `${m} min ${s}s`;
 }
 
-const APP_VERSION = '2.2';
+const APP_VERSION = '2.3';
 
 // Dépôt public : sert au contrôle de version et au téléchargement.
 const REPO_OWNER = 'Slipers';
@@ -732,6 +795,14 @@ const RELEASES_URL = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/lat
 // Le libellé « Nouveau » n'est rendu que sur l'entrée la plus récente.
 // « title » remplace le titre générique de la fête de bienvenue quand présent.
 const CHANGELOG = [
+  {
+    version: '2.3',
+    date: '29 décembre 2026',
+    tag: 'Nouveau',
+    items: [
+      'Placement localisé (Outils) : choisis un passage sur la timeline et remplis-le de pubs, jusqu\'à une toutes les 0,1 s ou sur les silences',
+    ],
+  },
   {
     version: '2.2',
     date: '20 novembre 2026',
@@ -1098,6 +1169,7 @@ const sheets = {
   changelog: document.getElementById('changelog'),
   dev: document.getElementById('dev'),
   rate: document.getElementById('rate'),
+  local: document.getElementById('local'),
 };
 
 function syncSheetHeight() {
@@ -1314,6 +1386,7 @@ const DEFAULTS = {
   stats: { xp: 0, savedSeconds: 0 },
   silenceLevel: 30,
   sub: { mode: 'interval', count: 8 },
+  local: { step: 1, bySilence: false, fps: 30 },
   auto: {
     mode: 'interval',
     fillMode: 'interval',
@@ -1843,7 +1916,7 @@ const SAVE_HINT = 'Clique sur « Continuer » dans YouTube Studio pour enregistr
 
 function describeInsertion(result, mode) {
   const parts = [(result.stopped ? 'Arrêté — ' : '') + `${result.inserted} pub(s) ajoutée(s)`];
-  if (mode === 'silence') parts.push(`${result.silences} silence(s) détecté(s)`);
+  if (result.silences != null) parts.push(`${result.silences} silence(s) détecté(s)`);
   if (result.skipped) parts.push(`${result.skipped} refusée(s)`);
   if (result.truncated) parts.push('liste tronquée à 500');
   if (result.reason) parts.push(`arrêt : ${INSERT_FAILURES[result.reason] || result.reason}`);
@@ -1941,6 +2014,308 @@ document.getElementById('run-interval').addEventListener('click', async (e) => {
   if (!confirmed) return;
 
   await runInsertion(button, 'interval', { intervalSeconds: interval }, 'Insertion en cours...');
+});
+
+/* ----------------------------------------------------- Placement localisé */
+
+// Injectée dans la page : durée, position de lecture et forme d'onde résumée.
+function probeLocalEditor() {
+  const button =
+    document.querySelector('ytcp-button[test-id="insert-ad-slot"]') ||
+    document.getElementById('add-ad-break');
+  if (!button) return { error: 'no-editor' };
+
+  const video = document.querySelector('video');
+  let duration = null;
+  const markers = document.querySelector('ytve-timeline-markers');
+  try {
+    const parsed = JSON.parse(markers.getAttribute('projection').replace(/&quot;/g, '"'));
+    if (parsed.maximumMs) duration = parsed.maximumMs / 1000;
+  } catch (e) { /* repli sur la balise vidéo */ }
+  if (!duration && video && isFinite(video.duration) && video.duration > 1) duration = video.duration;
+  if (!duration) return { error: 'no-duration' };
+
+  let wave = null;
+  const el = document.querySelector('ytve-audio-waveform');
+  if (el && el.audioWaveformData && el.audioWaveformData.length >= 10) {
+    const data = Array.from(el.audioWaveformData);
+    wave = new Array(320).fill(0);
+    data.forEach((v, i) => {
+      const bucket = Math.floor((i / data.length) * wave.length);
+      wave[bucket] = Math.max(wave[bucket], Math.abs(v));
+    });
+    const peak = Math.max(...wave) || 1;
+    wave = wave.map((v) => v / peak);
+  }
+
+  return { duration, wave, currentTime: video ? video.currentTime : null };
+}
+
+// Injectée dans la page : montre dans le lecteur l'image visée par un curseur.
+function seekStudioVideo(seconds) {
+  const video = document.querySelector('video');
+  if (video) video.currentTime = seconds;
+}
+
+const localButton = document.getElementById('local-open');
+const localTrack = document.getElementById('local-track');
+const localCanvas = document.getElementById('local-wave');
+const localInputs = {
+  start: document.getElementById('local-start'),
+  end: document.getElementById('local-end'),
+};
+const localHandles = {
+  start: document.getElementById('local-handle-start'),
+  end: document.getElementById('local-handle-end'),
+};
+const localStep = document.getElementById('local-step');
+const localMethodButtons = Array.from(document.querySelectorAll('#local-method button'));
+const localFpsButtons = Array.from(document.querySelectorAll('#local-fps button'));
+const localRun = document.getElementById('local-run');
+const localRange = { start: 0, end: 0, duration: 0, wave: null };
+let localSeekPending = null;
+let localSeeking = false;
+
+function formatClock(seconds) {
+  const tenths = Math.round(seconds * 10);
+  const h = Math.floor(tenths / 36000);
+  const m = Math.floor((tenths % 36000) / 600);
+  const s = ((tenths % 600) / 10).toFixed(1).padStart(4, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}
+
+function parseClock(text) {
+  const parts = String(text).trim().replace(',', '.').split(':').map(Number);
+  if (!String(text).trim() || parts.length > 3 || parts.some((p) => !Number.isFinite(p) || p < 0)) return null;
+  return parts.reduce((total, p) => total * 60 + p, 0);
+}
+
+function localCount() {
+  return Math.floor((localRange.end - localRange.start) / settings.local.step + 1e-6) + 1;
+}
+
+function drawLocalTimeline() {
+  const { start, end, duration, wave } = localRange;
+  const ctx = localCanvas.getContext('2d');
+  const { width, height } = localCanvas;
+  const from = (start / duration) * width;
+  const to = (end / duration) * width;
+  const styles = getComputedStyle(localCanvas);
+  const faint = styles.getPropertyValue('--text-faint').trim() || '#999';
+  const blue = styles.getPropertyValue('--blue').trim() || '#4c8dff';
+
+  ctx.clearRect(0, 0, width, height);
+  ctx.globalAlpha = 0.18;
+  ctx.fillStyle = blue;
+  ctx.fillRect(from, 0, Math.max(1, to - from), height);
+  ctx.globalAlpha = 1;
+
+  for (let x = 0; x < width; x += 2) {
+    const level = wave ? wave[Math.floor((x / width) * wave.length)] : 0.08;
+    const bar = Math.max(2, level * (height - 8));
+    ctx.fillStyle = x >= from && x <= to ? blue : faint;
+    ctx.fillRect(x, (height - bar) / 2, 1, bar);
+  }
+
+  // Aperçu des emplacements, tant qu'ils restent distinguables.
+  const count = localCount();
+  if (!settings.local.bySilence && count <= 80) {
+    ctx.fillStyle = '#ffb020';
+    for (let i = 0; i < count; i++) {
+      const x = ((start + i * settings.local.step) / duration) * width;
+      ctx.fillRect(Math.min(width - 2, x), height - 9, 2, 9);
+    }
+  }
+}
+
+function renderLocal({ keepInput = null } = {}) {
+  const { start, end, duration } = localRange;
+  ['start', 'end'].forEach((side) => {
+    localHandles[side].style.left = `${(localRange[side] / duration) * 100}%`;
+    if (side !== keepInput) localInputs[side].value = formatClock(localRange[side]);
+  });
+  if (keepInput !== 'step') localStep.value = String(settings.local.step);
+
+  localMethodButtons.forEach((b) =>
+    b.classList.toggle('selected', (b.dataset.mode === 'silence') === settings.local.bySilence)
+  );
+  localFpsButtons.forEach((b) => b.classList.toggle('selected', Number(b.dataset.fps) === settings.local.fps));
+  document.getElementById('local-step-label').textContent = settings.local.bySilence
+    ? 'Écart minimum (s)'
+    : 'Une pub toutes les (s)';
+
+  const span = formatClock(end - start);
+  const count = localCount();
+  document.getElementById('local-summary').textContent = settings.local.bySilence
+    ? `Plage de ${span} : une pub par silence trouvé, réglages de l'onglet Silence.`
+    : `Plage de ${span} : ${plural(Math.min(count, 500), 'pub')}${count > 500 ? ' (limite de 500 atteinte)' : ''}.`;
+
+  drawLocalTimeline();
+  requestAnimationFrame(refreshThumbs);
+}
+
+function setLocalBound(side, seconds, options) {
+  const value = Math.round(seconds * 10) / 10;
+  const max = Math.floor(localRange.duration * 10) / 10;
+  localRange[side] =
+    side === 'start'
+      ? Math.max(0, Math.min(value, localRange.end - 0.1))
+      : Math.min(max, Math.max(value, localRange.start + 0.1));
+  renderLocal(options);
+}
+
+// Valeur posée d'un coup (saisie, « Ici ») : un début placé après la fin (ou
+// l'inverse) emmène l'autre borne avec lui au lieu d'être rabattu contre elle.
+function jumpLocalBound(side, seconds) {
+  if (side === 'start' && seconds >= localRange.end) localRange.end = localRange.duration;
+  if (side === 'end' && seconds <= localRange.start) localRange.start = 0;
+  setLocalBound(side, seconds);
+}
+
+// Un seul saut de lecture à la fois : pendant un glissement, seul le dernier compte.
+async function previewLocal(seconds) {
+  localSeekPending = seconds;
+  if (localSeeking) return;
+  localSeeking = true;
+  try {
+    while (localSeekPending !== null) {
+      const target = localSeekPending;
+      localSeekPending = null;
+      await runInPage(seekStudioVideo, [target]);
+    }
+  } catch (e) {
+    // L'aperçu est un confort : son échec ne bloque pas le placement.
+  } finally {
+    localSeeking = false;
+  }
+}
+
+localButton.addEventListener('click', async () => {
+  let probe;
+  try {
+    probe = await runInPage(probeLocalEditor);
+  } catch (e) {
+    setStatus('Erreur : ' + e.message, 'err');
+    return;
+  }
+  const info = probe.result;
+  if (!probe.tab) return setStatus("Ouvre d'abord YouTube Studio.", 'warn');
+  if (!info || info.error) return setStatus(INSERT_ERRORS[info && info.error] || INSERT_ERRORS['no-editor'], 'warn');
+
+  localRange.duration = info.duration;
+  localRange.wave = info.wave;
+  // Plage de départ : autour de la tête de lecture, à ajuster.
+  const here = Math.min(info.currentTime || 0, Math.max(0, info.duration - 1));
+  localRange.start = Math.floor(here * 10) / 10;
+  localRange.end = Math.floor(Math.min(info.duration, here + Math.max(30, info.duration / 10)) * 10) / 10;
+  openSheet(sheets.local);
+  renderLocal();
+});
+
+document.getElementById('local-close').addEventListener('click', () => closeSheet(sheets.local));
+
+let localDragging = null;
+function localSecondsAt(event) {
+  const box = localTrack.getBoundingClientRect();
+  return Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)) * localRange.duration;
+}
+function dragLocal(event) {
+  setLocalBound(localDragging, localSecondsAt(event));
+  previewLocal(localRange[localDragging]);
+}
+localTrack.addEventListener('pointerdown', (event) => {
+  const at = localSecondsAt(event);
+  localDragging = Math.abs(at - localRange.start) <= Math.abs(at - localRange.end) ? 'start' : 'end';
+  localTrack.setPointerCapture(event.pointerId);
+  dragLocal(event);
+});
+localTrack.addEventListener('pointermove', (event) => {
+  if (localDragging) dragLocal(event);
+});
+['pointerup', 'pointercancel'].forEach((type) =>
+  localTrack.addEventListener(type, () => { localDragging = null; })
+);
+
+['start', 'end'].forEach((side) => {
+  const input = localInputs[side];
+  input.addEventListener('change', () => {
+    const seconds = parseClock(input.value);
+    if (seconds === null) return renderLocal();
+    jumpLocalBound(side, seconds);
+    previewLocal(localRange[side]);
+  });
+  // Flèches : 0,1 s ; avec Maj : 1 s.
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') return input.blur();
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    const delta = (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 1 : 0.1);
+    setLocalBound(side, localRange[side] + delta);
+    previewLocal(localRange[side]);
+  });
+  document.getElementById(`local-here-${side}`).addEventListener('click', async () => {
+    const probe = await runInPage(probeLocalEditor).catch(() => null);
+    const time = probe && probe.result && probe.result.currentTime;
+    if (typeof time !== 'number') return;
+    jumpLocalBound(side, time);
+  });
+});
+
+function setLocalStep(value, keepInput) {
+  if (!Number.isFinite(value) || value <= 0) return;
+  settings.local.step = Math.min(600, Math.max(0.1, Math.round(value * 10) / 10));
+  saveSettings();
+  renderLocal({ keepInput });
+}
+localStep.addEventListener('input', () => setLocalStep(Number(localStep.value), 'step'));
+localStep.addEventListener('blur', () => renderLocal());
+document.querySelectorAll('#local-step-presets button').forEach((b) =>
+  b.addEventListener('click', () => setLocalStep(Number(b.dataset.step)))
+);
+localMethodButtons.forEach((b) =>
+  b.addEventListener('click', () => {
+    settings.local.bySilence = b.dataset.mode === 'silence';
+    saveSettings();
+    renderLocal();
+  })
+);
+localFpsButtons.forEach((b) =>
+  b.addEventListener('click', () => {
+    settings.local.fps = Number(b.dataset.fps);
+    saveSettings();
+    renderLocal();
+  })
+);
+
+localRun.addEventListener('click', async () => {
+  const { start, end } = localRange;
+  const { step, bySilence, fps } = settings.local;
+  const what = bySilence
+    ? `Une pub par silence, au moins ${step} s entre deux`
+    : `${plural(Math.min(localCount(), 500), 'pub')}, une toutes les ${step} s`;
+
+  const confirmed = await askConfirm({
+    title: 'Placer dans cette plage ?',
+    message: `${what}, de ${formatClock(start)} à ${formatClock(end)}.`,
+    confirmLabel: 'Placer',
+  });
+  if (!confirmed) return;
+
+  closeSheet(sheets.local);
+  await runInsertion(
+    localButton,
+    'local',
+    {
+      start,
+      end,
+      stepSeconds: step,
+      bySilence,
+      fps,
+      minSilenceSeconds: settings.silenceMinMs / 1000,
+      levelPercent: settings.silenceLevel,
+    },
+    'Placement dans la plage choisie...'
+  );
 });
 
 /* -------------------------------------------------------------- Réduction */
@@ -3613,6 +3988,7 @@ chrome.storage?.local.get(['settings'], (stored) => {
   Object.assign(settings, saved, {
     intervals: { ...DEFAULTS.intervals, ...(saved.intervals || {}) },
     sub: { ...DEFAULTS.sub, ...(saved.sub || {}) },
+    local: { ...DEFAULTS.local, ...(saved.local || {}) },
     auto: { ...DEFAULTS.auto, ...(saved.auto || {}) },
     presets: Array.isArray(saved.presets) ? saved.presets : [],
   });

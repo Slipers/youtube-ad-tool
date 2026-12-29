@@ -31,6 +31,7 @@ Rien n'empêche de tout placer à la main — c'est littéralement ce que fait c
 - 🔇 **Silence** — lit la forme d'onde de l'éditeur et place une pub au milieu de chaque silence détecté
 - ⏱️ **Régulier** — une pub à intervalle fixe sur toute la vidéo
 - 🎯 **Pré-roll (0:00) et end-roll (fin)** — toujours conservés lors de la réduction, jamais retirés par erreur
+- 🎯 **Placement localisé** — choisis un passage sur la timeline et remplis-le de pubs, jusqu'à une toutes les 0,1 s ou sur les silences
 - 🧰 **Outils** — réduction manuelle, conversion des pubs automatiques en manuelles, suppression des emplacements invalides, remise à zéro
 - 💾 **Presets partageables** — enregistre tes réglages et partage-les avec un code
 - 📌 **Épinglage** — détache l'extension dans une fenêtre qui reste ouverte pendant tout le parcours automatique

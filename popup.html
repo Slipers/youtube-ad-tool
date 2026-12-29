@@ -1537,6 +1537,25 @@
       font-variant-numeric: tabular-nums;
     }
 
+    /* ---------- Placement localisé ---------- */
+    #local-open { --tint: rgba(47, 191, 107, .16); --tone: #2fbf6b; }
+    .local-track { position: relative; height: 56px; cursor: ew-resize; touch-action: none; margin: 0 6px 10px; }
+    .local-track canvas { display: block; width: 100%; height: 100%; }
+    .local-handle {
+      position: absolute; top: -3px; bottom: -3px; width: 10px; margin-left: -5px;
+      border-radius: 5px; background: var(--blue); border: 2px solid #fff;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, .3); pointer-events: none;
+    }
+    .local-bounds { display: flex; gap: 8px; margin-bottom: 8px; }
+    .local-bounds > * { flex: 1; min-width: 0; }
+    .local-bounds label { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-dim); }
+    .local-time {
+      width: 100%; min-width: 0; padding: 5px 7px; border: 1px solid var(--border); border-radius: 8px;
+      background: var(--bg-elev-2); color: var(--text); font: 650 12px/1 inherit; font-family: inherit;
+      font-variant-numeric: tabular-nums; text-align: right;
+    }
+    #local .card { margin-bottom: 9px; }
+
     /* ---------- Outils développeur ---------- */
     .dev-fab {
       position: fixed;
@@ -2083,6 +2102,16 @@
         </div>
       </div>
 
+        <button id="local-open" class="action" data-hint="Choisir un passage de la vidéo et y placer des pubs serrées.">
+          <span class="action-icon">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M7 4H4v16h3M17 4h3v16h-3M9 12h6M12 9v6"/>
+            </svg>
+          </span>
+          <span class="action-label">Placement localisé</span>
+          <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+
         <button id="convert-auto" class="action" data-hint="Convertit les emplacements « automatiques » en emplacements manuels permanents.">
           <span class="action-icon">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -2203,6 +2232,74 @@
       <p class="section-label" style="margin-top:14px">Importer un code</p>
       <textarea id="preset-import" class="code-field" rows="2" placeholder="Colle ici un code reçu, ex. A1B2-C3D4-E5F6-G7H8"></textarea>
       <button id="preset-import-btn" class="link-btn" style="margin-top:7px">Importer ce code</button>
+    </div>
+  </div>
+
+  <!-- ================= PLACEMENT LOCALISÉ ================= -->
+  <div class="sheet" id="local">
+    <div class="sheet-head">
+      <div style="flex:1">
+        <h2>Placement localisé</h2>
+        <p>Des pubs sur un passage précis</p>
+      </div>
+      <button class="icon-btn" id="local-close" title="Fermer">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="sheet-body">
+      <div class="card">
+        <div class="local-track" id="local-track">
+          <canvas id="local-wave" width="300" height="56"></canvas>
+          <i class="local-handle" id="local-handle-start"></i>
+          <i class="local-handle" id="local-handle-end"></i>
+        </div>
+        <div class="local-bounds">
+          <label>Début <input type="text" class="local-time" id="local-start" spellcheck="false"></label>
+          <label>Fin <input type="text" class="local-time" id="local-end" spellcheck="false"></label>
+        </div>
+        <div class="local-bounds">
+          <button class="preset-btn" id="local-here-start">Début ici</button>
+          <button class="preset-btn" id="local-here-end">Fin ici</button>
+        </div>
+        <p class="dev-note">« Ici » = la position du lecteur YouTube. Flèches haut/bas : 0,1 s (avec Maj : 1 s).</p>
+      </div>
+
+      <div class="card">
+        <div class="opt-row">
+          <span class="opt-label">Méthode</span>
+          <div class="seg" id="local-method">
+            <button data-mode="interval" class="selected">Régulier</button>
+            <button data-mode="silence">Silences</button>
+          </div>
+        </div>
+        <div class="opt-row">
+          <span class="opt-label" id="local-step-label">Une pub toutes les (s)</span>
+          <div class="time-field wide"><input type="number" id="local-step" min="0.1" max="600" step="0.1" value="1"><span>sec</span></div>
+        </div>
+        <div class="preset-row" id="local-step-presets">
+          <button class="preset-btn" data-step="0.1">0,1 s</button>
+          <button class="preset-btn" data-step="0.5">0,5 s</button>
+          <button class="preset-btn" data-step="1">1 s</button>
+          <button class="preset-btn" data-step="5">5 s</button>
+          <button class="preset-btn" data-step="10">10 s</button>
+          <button class="preset-btn" data-step="30">30 s</button>
+        </div>
+        <div class="opt-row" style="margin-top:10px">
+          <span class="opt-label" data-hint="Images par seconde de ta vidéo : sert à placer au dixième de seconde.">Images/s de la vidéo</span>
+          <div class="seg" id="local-fps">
+            <button data-fps="24">24</button>
+            <button data-fps="25">25</button>
+            <button data-fps="30" class="selected">30</button>
+            <button data-fps="50">50</button>
+            <button data-fps="60">60</button>
+          </div>
+        </div>
+      </div>
+
+      <p class="dev-note" id="local-summary" style="margin-bottom:9px"></p>
+      <button id="local-run" class="primary-btn">
+        <span class="btn-body"><span class="btn-title">Placer les pubs dans la plage</span></span>
+      </button>
     </div>
   </div>
 
